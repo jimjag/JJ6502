@@ -23,7 +23,7 @@
  *  -   PIO state machines 0, 1, and 2 on PIO instance 0
  *  -   DMA channels 0-4 (vga, memset, memcpy, isr-copy, frame restart)
  *  -   IRQ 0, 1
- *  -   307.2 kBytes of RAM (for double buffered pixel color data)
+ *  -   153.6 kBytes of RAM per pixel color buffer (two buffers on the RP2350, for double buffering)
  *  - PS2:
  *  -   PIO state machine 0 on PIO instance 1
  *  -   IRQ 1

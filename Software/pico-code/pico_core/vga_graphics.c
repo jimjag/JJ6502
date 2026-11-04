@@ -408,7 +408,11 @@ void drawFilledRect(int x, int y, int w, int h, unsigned char color, bool isColo
     // tft_setAddrWindow(x, y, x+w-1, y+h-1);
     if (isColorRGB332) color = convertRGB332(color);
     if (color == TRANSPARENT_INT) return;
-    for (int j = y; j < (y + h); j++) {
+    // drawHLine clips x; clip y here so a huge h can't loop billions of times
+    int64_t yend = (int64_t)y + h;
+    if (y < 0) y = 0;
+    if (yend > SCREENHEIGHT) yend = SCREENHEIGHT;
+    for (int j = y; j < yend; j++) {
         drawHLine(x, j, w, color, false);
     }
 }
@@ -1005,13 +1009,27 @@ static void redraw_set_bottom_first(uint64_t set) {
     }
 }
 
-void loadSprite(uint sn, short width, short height, unsigned char *sdata) {
+// sprite_t.height and tile_t.height are bytes.
+#define MAX_BITMAP_HEIGHT 255
+
+// Consume a rejected load's pixel payload so it isn't printed as console text.
+static void skipPixels(int n) {
+    unsigned char cx;
+    while (n > 0)
+        if (getByte(&cx)) n--;
+}
+
+void loadSprite(uint sn, int width, int height, unsigned char *sdata) {
     if (sn >= MAXSPRITES)
         return;
     if (sprites[sn])    // replacing an existing sprite: unpaint + free it first
         freeSprite(sn);
     if (height < 1) return;
     if (width != SPRITE32_WIDTH) width = SPRITE16_WIDTH;
+    if (height > MAX_BITMAP_HEIGHT) {
+        if (!sdata) skipPixels(width * height);
+        return;
+    }
     sprite_t *n = calloc(1, sizeof(sprite_t));
     if (!n) return;
     bool needFree = false;
@@ -1410,12 +1428,16 @@ void refreshSprites(void) {
 //
 
 tile_t *tiles[MAXTILES];
-void loadTile(uint sn, short width, short height, unsigned char *sdata) {
+void loadTile(uint sn, int width, int height, unsigned char *sdata) {
     if (sn >= MAXTILES)
         return;
     if (tiles[sn])    // already exists
         return;
     if (width != TILE32_WIDTH) width = TILE16_WIDTH;
+    if (height > MAX_BITMAP_HEIGHT) {
+        if (!sdata) skipPixels(width * height);
+        return;
+    }
     tile_t *n = calloc(1, sizeof(tile_t));
     if (!n) return;
     bool needFree = false;

@@ -244,7 +244,7 @@ void enableSmoothScroll(bool flag);
 // void enableRaw(bool flag);
 
 void drawSprite(uint sn, short x, short y, bool erase);
-void loadSprite(uint sn, short width, short height, unsigned char *sdata);
+void loadSprite(uint sn, int width, int height, unsigned char *sdata);
 void freeSprite(uint sn);
 void eraseSprite(uint sn);
 void moveSprite(uint sn, short x, short y);
@@ -252,6 +252,6 @@ void hideSprite(uint sn);
 void refreshSprites(void);
 
 void drawTile(uint sn, short x, short y);
-void loadTile(uint sn, short width, short height, unsigned char *sdata);
+void loadTile(uint sn, int width, int height, unsigned char *sdata);
 
 #endif // VGA_CORE_H_

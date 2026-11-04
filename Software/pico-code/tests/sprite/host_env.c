@@ -50,7 +50,7 @@ volatile int db_draw = 0;
 
 // Public sprite API (defined by the extracted code; loadSprite calls freeSprite).
 void drawSprite(uint sn, short x, short y, bool erase);
-void loadSprite(uint sn, short width, short height, unsigned char *sdata);
+void loadSprite(uint sn, int width, int height, unsigned char *sdata);
 void freeSprite(uint sn);
 void eraseSprite(uint sn);
 void moveSprite(uint sn, short x, short y);

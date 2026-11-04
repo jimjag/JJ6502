@@ -10,7 +10,11 @@ enum escape_state esc_state = ESC_READY;
 static int escP[MAX_ESC_PARAMS];
 static bool parameter_q;
 static bool hex_entry;
+static bool ext_intro;      // the 'Z'/'z' that introduces an extended command has been seen
 static int esc_parameter_count = 0;
+
+// Parameters saturate here: later arithmetic (e.g. y * SCREENWIDTH) must not overflow an int.
+#define ESC_PARAM_MAX 0xFFFFF
 static unsigned char esc_c1;
 static unsigned char esc_final_byte;
 
@@ -20,6 +24,7 @@ static void clear_escape_parameters(void) {
         escP[i] = 0;
     }
     esc_parameter_count = 0;
+    ext_intro = false;
 }
 
 // Reset escape sequence processing
@@ -39,6 +44,13 @@ static void eraseCells(int row, int col_start, int col_end) {
     int idx = col_start + row * textrow_size;
     dma_memset(terminal + idx, ' ', ncols, true);
     drawFilledRect(col_start * FONTWIDTH, row * FONTHEIGHT, ncols * FONTWIDTH, FONTHEIGHT, textbgcolor, false);
+}
+
+// Byte offset of pixel (x,y) in a framebuffer, or -1 if it is off-screen.
+static int vram_offset(int x, int y) {
+    if (x < 0 || x >= SCREENWIDTH || y < 0 || y >= SCREENHEIGHT)
+        return -1;
+    return (y * SCREENWIDTH + x) >> 1;
 }
 
 static void esc_sequence_received(void) {
@@ -250,13 +262,24 @@ static void esc_sequence_received(void) {
                         textbgcolor = escP[1] & 0x0f;
                         break;
                     case 4: // VRAM copy: Esc[Z4;<x1>;<y1>;<x2>;<y2>;<len>Z
-                        start = (escP[2] * SCREENWIDTH + escP[1]) >> 1;
-                        end = (escP[4] * SCREENWIDTH + escP[3]) >> 1;
-                        dma_memcpy(&vga_data_array[db_draw][end], &vga_data_array[db_draw][start], escP[5]>>1, true);
+                        start = vram_offset(escP[1], escP[2]);
+                        end = vram_offset(escP[3], escP[4]);
+                        if (start >= 0 && end >= 0) {
+                            n = escP[5] >> 1;
+                            if (n > txcount - start) n = txcount - start;
+                            if (n > txcount - end) n = txcount - end;
+                            if (n > 0)
+                                dma_memcpy(&vga_data_array[db_draw][end], &vga_data_array[db_draw][start], n, true);
+                        }
                         break;
                     case 5: // VRAM set: Esc[Z5;<x>;<y>;<byte>;<len>Z
-                        start = (escP[2] * SCREENWIDTH + escP[1]) >> 1;
-                        dma_memset(&vga_data_array[db_draw][start], escP[3], escP[4]>>1, true);
+                        start = vram_offset(escP[1], escP[2]);
+                        if (start >= 0) {
+                            n = escP[4] >> 1;
+                            if (n > txcount - start) n = txcount - start;
+                            if (n > 0)
+                                dma_memset(&vga_data_array[db_draw][start], escP[3], n, true);
+                        }
                         break;
                     case 6: // VGA scroll up: Esc[Z6;<lines>Z
                         vgaScrollUp(escP[1]);
@@ -354,26 +377,25 @@ static void esc_sequence_received(void) {
 // Collect escape sequence info
 static bool collect_sequence(unsigned char chrx) {
     // waiting on parameter character, semicolon or final byte
-    if (chrx=='Z' && esc_parameter_count==0) {
-        ;  // nop
+    if (chrx=='Z' && !ext_intro && esc_parameter_count==0) {
+        ext_intro = true;  // introducer; a later 'Z' is the final byte even with no parameters
     } else if (chrx=='z' && esc_parameter_count==0) {
-        hex_entry = true;  // nop
+        hex_entry = true;
+        ext_intro = true;
     } else if (hex_entry && isxdigit(chrx)) {
         // esc_parameter_count can legally equal MAX_ESC_PARAMS after a
         // trailing ';' — ignore further digits (as the decimal path does)
         if (esc_parameter_count < MAX_ESC_PARAMS) {
-            escP[esc_parameter_count] <<= 4;
-            if (isdigit(chrx)) {
-                escP[esc_parameter_count] |= chrx - '0';
-            } else {
-                escP[esc_parameter_count] |= toupper(chrx) - 'A' + 10;
-            }
+            int d = isdigit(chrx) ? chrx - '0' : toupper(chrx) - 'A' + 10;
+            int *p = &escP[esc_parameter_count];
+            *p = (*p > (ESC_PARAM_MAX - d) / 16) ? ESC_PARAM_MAX : *p * 16 + d;
         }
     } else if (isdigit(chrx)) {
         // parameter value
         if(esc_parameter_count < MAX_ESC_PARAMS) {
-            escP[esc_parameter_count] *= 10;
-            escP[esc_parameter_count] += chrx - '0';
+            int d = chrx - '0';
+            int *p = &escP[esc_parameter_count];
+            *p = (*p > (ESC_PARAM_MAX - d) / 10) ? ESC_PARAM_MAX : *p * 10 + d;
         }
     } else if (chrx == ';') {
         // move to next param

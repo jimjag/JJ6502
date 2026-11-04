@@ -21,7 +21,7 @@
  *  CORE 0
  *  - VGA:
  *  -   PIO state machines 0, 1, and 2 on PIO instance 0
- *  -   DMA channels 0, 1, and 2 (vga, memset, memcpy)
+ *  -   DMA channels 0-4 (vga, memset, memcpy, isr-copy, frame restart)
  *  -   IRQ 0, 1
  *  -   307.2 kBytes of RAM (for double buffered pixel color data)
  *  - PS2:

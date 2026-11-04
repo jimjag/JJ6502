@@ -24,7 +24,7 @@
  *  CORE 0
  *  - VGA:
  *  -   PIO state machines 0, 1, and 2 on PIO instance 0
- *  -   DMA channels 0, 1, 2, and 3 (vga, memset, memcpy, isr-copy)
+ *  -   DMA channels 0-4 (vga, memset, memcpy, isr-copy, frame restart)
  *  -   IRQ 0, 1
  *  -   153.6 kBytes of RAM (for pixel color data)
  *  - PS2:
@@ -178,6 +178,22 @@ volatile bool _db_vga_enabled = false;
 volatile bool _db_swap_mode = false;   // false = copy draw→show; true = pointer swap
 // Incremented on every frame boundary (VBlank). Used by waitForVBlank().
 volatile uint32_t _vblank_count = 0;
+
+// Without DB, vga_chan chains to restart_chan, which re-triggers it on buffer 0
+// in hardware. With DB the handler restarts it, so restart_chan writes a sink.
+static int restart_chan;
+static unsigned char *vga_frame_start;
+static uint32_t restart_sink;
+static bool hw_restart = true;   // only changed in db_vga_ihandler
+
+static void __time_critical_func(set_hw_restart)(bool on) {
+    while (dma_channel_is_busy(restart_chan))
+        tight_loop_contents();
+    dma_channel_set_write_addr(restart_chan,
+        on ? (volatile void *)&dma_hw->ch[vga_chan].al3_read_addr_trig
+           : (volatile void *)&restart_sink, false);
+    hw_restart = on;
+}
 static void __time_critical_func(isr_dma_copy_done)(void) {
     dma_hw->ints1 = 1u << isr_dma_chan;
     _do_switch = false;
@@ -191,6 +207,20 @@ static void __time_critical_func(isr_dma_copy_done)(void) {
 
 static void __time_critical_func(db_vga_ihandler)(void) {
     dma_hw->ints0 = 1u << vga_chan;
+    if (hw_restart) {
+        // restart_chan has already restarted scanout on buffer 0.
+        if (_db_vga_enabled) {
+            // DB was just enabled: hand restarts to this handler from the next
+            // frame. A pending switch is presented then, so don't count it yet.
+            set_hw_restart(false);
+            if (!dma_channel_is_busy(vga_chan))
+                dma_channel_set_read_addr(vga_chan, vga_frame_start, true);
+            if (_do_switch)
+                return;
+        }
+        _vblank_count++;
+        return;
+    }
 #if !PICO_RP2040
     if (_db_vga_enabled && _do_switch) {
         if (_db_swap_mode) {
@@ -224,6 +254,9 @@ static void __time_critical_func(db_vga_ihandler)(void) {
     }
 #endif
     dma_channel_set_read_addr(vga_chan, vga_data_array[db_show], true);
+    // In swap mode db_show stays nonzero until disableDB() has copied the frame into buffer 0.
+    if (!_db_vga_enabled && db_show == 0)
+        set_hw_restart(true);
     _vblank_count++;
 }
 
@@ -390,6 +423,17 @@ void initVGA(void) {
     memset_dma_chan = dma_claim_unused_channel(true);
     memcpy_dma_chan = dma_claim_unused_channel(true);
     isr_dma_chan = dma_claim_unused_channel(true);
+    restart_chan = dma_claim_unused_channel(true);
+
+    vga_frame_start = vga_data_array[0];
+    dma_channel_config cr = dma_channel_get_default_config(restart_chan);
+    channel_config_set_transfer_data_size(&cr, DMA_SIZE_32);
+    channel_config_set_read_increment(&cr, false);
+    channel_config_set_write_increment(&cr, false);
+    dma_channel_configure(restart_chan, &cr,
+        &dma_hw->ch[vga_chan].al3_read_addr_trig,
+        &vga_frame_start,
+        1, false);
 
 #if !PICO_RP2040
     // Pre-configure isr_dma_chan for draw→show copies triggered from VBlank ISR.
@@ -418,7 +462,7 @@ void initVGA(void) {
     channel_config_set_read_increment(&c0, true);           // yes read incrementing
     channel_config_set_write_increment(&c0, false);         // no write incrementing
     channel_config_set_dreq(&c0, DREQ_PIO0_TX2);            // DREQ_PIO0_TX2 pacing (FIFO)
-    //channel_config_set_chain_to(&c0, recon_chan);        // chain to other channel
+    channel_config_set_chain_to(&c0, restart_chan);
 
     dma_channel_configure(vga_chan,     // Channel to be configured
         &c0,                            // The configuration we just created

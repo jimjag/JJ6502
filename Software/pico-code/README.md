@@ -70,6 +70,8 @@ Included in the VGA subsystem is a set of text and graphics primitives. Note tha
 * `ESC[<n>B` Move text cursor down `<n>` lines (Arrow Down)
 * `ESC[<n>C` Move text cursor right `<n>` cells (Arrow Right)
 * `ESC[<n>D` Move text cursor left `<n>` cells (Arrow Left)
+* `ESC[<n>E` Move text cursor down `<n>` lines, to column 1
+* `ESC[<n>F` Move text cursor up `<n>` lines, to column 1
 * `ESC[H` Move text cursor to home `(1,1)`
 * `ESC[<row>;<col>H` Move text cursor to row `<row>`, column `<col>`
 * `ESC[<row>;<col>f` Same as `ESC[<row>;<col>H`
@@ -79,7 +81,12 @@ Included in the VGA subsystem is a set of text and graphics primitives. Note tha
 * `ESC[<n>e` Move text cursor down `<n>` lines (same as `ESC[<n>B`)
 * `ESC[<n>I` Move text cursor right `<n>` tabs of 4 cells
 * `ESC[<n>X` Erase `<n>` cells from the text cursor, stopping at the end of the line. The cursor does not move
-* `ESC[2J` Clear entire screen
+* `ESC[0J` or `ESC[J` Clear from the text cursor to the end of the screen
+* `ESC[1J` Clear from the start of the screen to the text cursor
+* `ESC[2J` or `ESC[3J` Clear entire screen and home the text cursor
+* `ESC[0K` or `ESC[K` Clear from the text cursor to the end of the line
+* `ESC[1K` Clear from the start of the line to the text cursor
+* `ESC[2K` Clear the entire line. The `K` forms do not move the cursor
 * `ESC[<n>S` Scroll up `<n>` lines
 * `ESC[?4h` Enable smooth scrolling
 * `ESC[?25h` Enable/show cursor
@@ -88,12 +95,18 @@ Included in the VGA subsystem is a set of text and graphics primitives. Note tha
 * `ESC[?7h` Enable auto-wrap at the end of a line (the default)
 * `ESC[?7l` Disable auto-wrap: characters printed in the last column overwrite it
 * `ESC[0m` Reset to default foreground (FG) and background (BG) colors
+* `ESC[1m` Bold: `ESC[<30–37>m` colors selected after it use their bright versions
+* `ESC[22m` Bold off. A color already brightened stays bright
 * `ESC[7m` Reverse colors (swap FG and BG); repeating it has no further effect
 * `ESC[27m` Turn reverse colors off
 * `ESC[<30–37>m` Set FG color to `<30-37>`(ANSI color; 37 is light grey)
 * `ESC[38;5;<n>m` Set FG color to palette index `<n>` (0–15, see the color table below)
 * `ESC[<40–47>m` Set BG color to `<40-47>`(ANSI color; 47 is light grey)
 * `ESC[48;5;<n>m` Set BG color to palette index `<n>` (0–15, see the color table below)
+* `ESC[39m` Set FG color to the default (white)
+* `ESC[49m` Set BG color to the default (black)
+* `ESC[<90–97>m` Set FG color to the bright version of ANSI color `<90-97>` (97 is white)
+* `ESC[<100–107>m` Set BG color to the bright version of ANSI color `<100-107>` (107 is white)
 * `ESC[s` Save text cursor position
 * `ESC[u` Move text cursor to saved position
 * `ESC D` Move text cursor down one line, scrolling at the bottom

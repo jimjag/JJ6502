@@ -709,6 +709,17 @@ void setTxtCursor(int x, int y) {
     enableCurs(was);
 }
 
+// DECAWM (ESC[?7h/l); off leaves the cursor in the last column
+static bool autowrap = true;
+
+static void lineFeed(void) {
+    tcurs.y++;
+    if (tcurs.y > maxTcurs.y) {
+        tcurs.y = maxTcurs.y;
+        termScrollUp(1);
+    }
+}
+
 // Print the raw character byte (as-is, as rec'd) to the screen and terminal
 void writeChar(unsigned char chrx) {
     bool was = enableCurs(false);
@@ -716,7 +727,9 @@ void writeChar(unsigned char chrx) {
     terminal[idx] = chrx;
     drawChar(tcurs.x * FONTWIDTH, tcurs.y * FONTHEIGHT, chrx, textfgcolor, textbgcolor, textsize, false);
     tcurs.x++;
-    if (tcurs.x > maxTcurs.x) {
+    if (tcurs.x > maxTcurs.x && !autowrap) {
+        tcurs.x = maxTcurs.x;
+    } else if (tcurs.x > maxTcurs.x) {
         // End of line
         tcurs.x = 0;
         tcurs.y++;
@@ -734,11 +747,7 @@ static void printChar(unsigned char chrx) {
     switch (chrx) {
         // Handle "special" characters.
         case '\n':
-            tcurs.y++;
-            if (tcurs.y > maxTcurs.y) {
-                tcurs.y = maxTcurs.y;
-                termScrollUp(1);
-            }
+            lineFeed();
             if (cr2crlf) {
                 tcurs.x = 0;
             }
@@ -746,11 +755,7 @@ static void printChar(unsigned char chrx) {
         case '\r':
             tcurs.x = 0;
             if (lf2crlf) {
-                tcurs.y++;
-                if (tcurs.y > maxTcurs.y) {
-                    tcurs.y = maxTcurs.y;
-                    termScrollUp(1);
-                }
+                lineFeed();
             }
             break;
         case '\t':
@@ -831,7 +836,10 @@ void handleByte(unsigned char chrx) {
         switch(esc_state) {
             case MAYBE_ESC_SEQ:
                 // waiting on c1 character
-                if ((chrx >= 'N') && (chrx < '_')) {
+                if (esc_single(chrx)) {
+                    reset_escape_sequence();
+                }
+                else if ((chrx >= 'N') && (chrx < '_')) {
                     if(chrx=='[') {
                         esc_c1 = chrx;
                         esc_state = ESC_COLLECT;
@@ -861,6 +869,10 @@ void handleByte(unsigned char chrx) {
                 printChar(chrx);
                 break;
         }
+    }
+    if (curs_request >= 0) {
+        was = curs_request;
+        curs_request = -1;
     }
     enableCurs(was);
 }

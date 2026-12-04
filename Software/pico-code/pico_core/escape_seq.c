@@ -37,7 +37,35 @@ static void reset_escape_sequence(void) {
     hex_entry = false;
 }
 
-static bool text_bold;
+static bool text_bold, text_inverse;
+// Applied by handleByte() on exit, which otherwise restores the cursor state it found.
+static int curs_request = -1;
+
+// Under inverse the colors are stored swapped, so a new foreground goes to textbgcolor.
+static void sgr_fg(int c) { if (text_inverse) textbgcolor = c; else textfgcolor = c; }
+static void sgr_bg(int c) { if (text_inverse) textfgcolor = c; else textbgcolor = c; }
+
+static void sgr_reset(void) {
+    textfgcolor = WHITE_INT;
+    textbgcolor = BLACK_INT;
+    text_bold = false;
+    text_inverse = false;
+}
+
+// tcurs is signed char, so clamp in int before storing.
+static void moveTxtCursor(int x, int y) {
+    if (x < 0) x = 0; else if (x > maxTcurs.x) x = maxTcurs.x;
+    if (y < 0) y = 0; else if (y > maxTcurs.y) y = maxTcurs.y;
+    tcurs.x = x;
+    tcurs.y = y;
+}
+
+// DECSC/DECRC slot; restoring before any save gives home and default colors.
+static struct {
+    int x, y;
+    char fg, bg;
+    bool bold, inverse;
+} decsc = {0, 0, WHITE_INT, BLACK_INT, false, false};
 
 static void eraseCells(int row, int col_start, int col_end) {
     int ncols = col_end - col_start + 1;
@@ -67,28 +95,27 @@ static void esc_sequence_received(void) {
                 if (n == 0) {
                     n = 1;
                 }
-                tcurs.y -= n;
-                checkCursor();
+                moveTxtCursor(tcurs.x, tcurs.y - n);
                 break;
             case 'B':
+            case 'e': // VPR
             // Cursor Down
             //Moves the cursor n (default 1) cells
                 n = escP[0];
                 if (n == 0) {
                     n = 1;
                 }
-                tcurs.y += n;
-                checkCursor();
+                moveTxtCursor(tcurs.x, tcurs.y + n);
                 break;
             case 'C':
+            case 'a': // HPR
             // Cursor Forward
             //Moves the cursor n (default 1) cells
                 n = escP[0];
                 if (n == 0) {
                     n = 1;
                 }
-                tcurs.x += n;
-                checkCursor();
+                moveTxtCursor(tcurs.x + n, tcurs.y);
                 break;
             case 'D':
             // Cursor Backward
@@ -97,8 +124,7 @@ static void esc_sequence_received(void) {
                 if (n == 0) {
                     n = 1;
                 }
-                tcurs.x -= n;
-                checkCursor();
+                moveTxtCursor(tcurs.x - n, tcurs.y);
                 break;
             case 'E':
             // Cursor Next Line - move down n lines, to column 0
@@ -106,9 +132,7 @@ static void esc_sequence_received(void) {
                 if (n == 0) {
                     n = 1;
                 }
-                tcurs.y += n;
-                tcurs.x = 0;
-                checkCursor();
+                moveTxtCursor(0, tcurs.y + n);
                 break;
             case 'F':
             // Cursor Previous Line - move up n lines, to column 0
@@ -116,19 +140,34 @@ static void esc_sequence_received(void) {
                 if (n == 0) {
                     n = 1;
                 }
-                tcurs.y -= n;
-                tcurs.x = 0;
-                checkCursor();
+                moveTxtCursor(0, tcurs.y - n);
                 break;
             case 'H':
+            case 'f': // HVP
             // Moves the cursor to row n, column m
             // The parameters are 1-based, and default to 1
             // Recall internally our text cursors are zero based
                 n = escP[0] ? escP[0] : 1;
                 m = escP[1] ? escP[1] : 1;
-                tcurs.y = n - 1;
-                tcurs.x = m - 1;
-                checkCursor();
+                moveTxtCursor(m - 1, n - 1);
+                break;
+            case 'G': // CHA
+            case '`': // HPA
+                n = escP[0] ? escP[0] : 1;
+                moveTxtCursor(n - 1, tcurs.y);
+                break;
+            case 'd': // VPA
+                n = escP[0] ? escP[0] : 1;
+                moveTxtCursor(tcurs.x, n - 1);
+                break;
+            case 'I': // CHT
+                n = escP[0] ? escP[0] : 1;
+                moveTxtCursor(tcurs.x + n * tabspace, tcurs.y);
+                break;
+            case 'X': // ECH: erase n cells from the cursor, which does not move
+                n = escP[0] ? escP[0] : 1;
+                end = tcurs.x + n - 1;
+                eraseCells(tcurs.y, tcurs.x, end > maxTcurs.x ? maxTcurs.x : end);
                 break;
             case 'K':
             // Erases part of the line.
@@ -183,8 +222,10 @@ static void esc_sequence_received(void) {
                 break;
             case 'h': // SM - Set Mode
                 if (parameter_q && (escP[0] == 25)) {
-                    // show cursor
-                    enableCurs(true);
+                    curs_request = 1;
+                }
+                if (parameter_q && (escP[0] == 7)) {
+                    autowrap = true;
                 }
                 if (parameter_q && (escP[0] == 4)) {
                     // show cursor
@@ -193,8 +234,10 @@ static void esc_sequence_received(void) {
                 break;
             case 'l': // RM - Reset Mode
                 if (parameter_q && (escP[0] == 25)) {
-                    // hide cursor
-                    enableCurs(false);
+                    curs_request = 0;
+                }
+                if (parameter_q && (escP[0] == 7)) {
+                    autowrap = false;
                 }
                 if (parameter_q && (escP[0] == 4)) {
                     // show cursor
@@ -205,34 +248,41 @@ static void esc_sequence_received(void) {
                 for (int i = 0; i <= esc_parameter_count && i < MAX_ESC_PARAMS; i++) {
                     n = escP[i];
                     if (n == 0) {
-                        textfgcolor = WHITE_INT;
-                        textbgcolor = BLACK_INT;
-                        text_bold = false;
+                        sgr_reset();
                     } else if (n == 1) {
                         text_bold = true;
                     } else if (n == 7) {
-                        swap(textfgcolor, textbgcolor);
+                        if (!text_inverse) {
+                            swap(textfgcolor, textbgcolor);
+                            text_inverse = true;
+                        }
                     } else if (n == 22) {
                         text_bold = false;
+                    } else if (n == 27) {
+                        if (text_inverse) {
+                            swap(textfgcolor, textbgcolor);
+                            text_inverse = false;
+                        }
                     } else if ((n >= 30) && (n <= 37)) {
-                        textfgcolor = ansi_pallet[n-30];
-                        if (text_bold) textfgcolor += 8;
-                    } else if ((n == 38) && ((i+2) <= esc_parameter_count) && (i+2 < MAX_ESC_PARAMS) && (escP[i+1] == 5)) {
-                        textfgcolor = escP[i+2] & 0x0f;
-                        i += 2;
+                        sgr_fg(ansi_pallet[n-30] + (text_bold ? 8 : 0));
+                    } else if ((n == 38 || n == 48) && (i+1 < MAX_ESC_PARAMS) && (i+1 <= esc_parameter_count)) {
+                        if ((escP[i+1] == 5) && (i+2 < MAX_ESC_PARAMS) && (i+2 <= esc_parameter_count)) {
+                            if (n == 38) sgr_fg(escP[i+2] & 0x0f);
+                            else sgr_bg(escP[i+2] & 0x0f);
+                            i += 2;
+                        } else if (escP[i+1] == 2) {
+                            i += 4;     // 24-bit color is not supported; skip r;g;b
+                        }
                     } else if (n == 39) {
-                        textfgcolor = WHITE_INT;
+                        sgr_fg(WHITE_INT);
                     } else if ((n >= 40) && (n <= 47)) {
-                        textbgcolor = ansi_pallet[n-40];
-                    } else if ((n == 48) && ((i+2) <= esc_parameter_count) && (i+2 < MAX_ESC_PARAMS) && (escP[i+1] == 5)) {
-                        textbgcolor = escP[i+2] & 0x0f;
-                        i += 2;
+                        sgr_bg(ansi_pallet[n-40]);
                     } else if (n == 49) {
-                        textbgcolor = BLACK_INT;
+                        sgr_bg(BLACK_INT);
                     } else if ((n >= 90) && (n <= 97)) {
-                        textfgcolor = ansi_pallet[n-90] + 8;
+                        sgr_fg(ansi_pallet[n-90] + 8);
                     } else if ((n >= 100) && (n <= 107)) {
-                        textbgcolor = ansi_pallet[n-100] + 8;
+                        sgr_bg(ansi_pallet[n-100] + 8);
                     }
                 }
                 break;
@@ -256,10 +306,10 @@ static void esc_sequence_received(void) {
                         multicore_fifo_push_blocking((uint32_t)escP[1]);
                         break;
                     case 2: // Set fg color: Esc[Z2;<color>Z
-                        textfgcolor = escP[1] & 0x0f;
+                        sgr_fg(escP[1] & 0x0f);
                         break;
                     case 3: // Set bg color: Esc[Z3;<color>Z
-                        textbgcolor = escP[1] & 0x0f;
+                        sgr_bg(escP[1] & 0x0f);
                         break;
                     case 4: // VRAM copy: Esc[Z4;<x1>;<y1>;<x2>;<y2>;<len>Z
                         start = vram_offset(escP[1], escP[2]);
@@ -372,6 +422,44 @@ static void esc_sequence_received(void) {
     }
     // our work here is done
     reset_escape_sequence();
+}
+
+// ESC followed by a single final byte. Returns false if chrx is not one we handle.
+static bool esc_single(unsigned char chrx) {
+    switch (chrx) {
+        case 'D': // IND
+            lineFeed();
+            break;
+        case 'E': // NEL
+            tcurs.x = 0;
+            lineFeed();
+            break;
+        case '7': // DECSC
+            decsc.x = tcurs.x;
+            decsc.y = tcurs.y;
+            decsc.fg = textfgcolor;
+            decsc.bg = textbgcolor;
+            decsc.bold = text_bold;
+            decsc.inverse = text_inverse;
+            break;
+        case '8': // DECRC
+            moveTxtCursor(decsc.x, decsc.y);
+            textfgcolor = decsc.fg;
+            textbgcolor = decsc.bg;
+            text_bold = decsc.bold;
+            text_inverse = decsc.inverse;
+            break;
+        case 'c': // RIS, text side only
+            sgr_reset();
+            autowrap = true;
+            clearScreen();
+            moveTxtCursor(0, 0);
+            curs_request = 1;
+            break;
+        default:
+            return false;
+    }
+    return true;
 }
 
 // Collect escape sequence info

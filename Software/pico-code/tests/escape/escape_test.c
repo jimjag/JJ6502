@@ -18,7 +18,12 @@ extern unsigned char *terminal;
 extern unsigned char *const vga_data_array[2];
 extern sprite_t *sprites[MAXSPRITES];
 extern tile_t *tiles[MAXTILES];
-extern volatile char textfgcolor;
+extern volatile char textfgcolor, textbgcolor;
+extern volatile bool cursorEnabled;
+
+// Must match vga_fonts.c, which the test does not include.
+#define FONTWIDTH 8
+#define FONTHEIGHT 16
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("check failed: %s (line %d)\n", #c, __LINE__); fails++; } } while (0)
@@ -201,7 +206,261 @@ static void t_load_wrap(void) {
     CHECK(tiles[7] != NULL && tiles[7]->width == 16); CHECK(ring_empty());
 }
 
+// 37/47 are light grey and the bright forms are white, so base + 8 stays a
+// valid 4-bit color index.
+static void t_sgr_palette(void) {
+    feed("\x1b[0m\x1b[37m");    CHECK(textfgcolor == LIGHT_GREY_INT);
+    feed("\x1b[47m");           CHECK(textbgcolor == LIGHT_GREY_INT);
+    feed("\x1b[97m");           CHECK(textfgcolor == WHITE_INT);
+    feed("\x1b[107m");          CHECK(textbgcolor == WHITE_INT);
+    feed("\x1b[0m\x1b[1;37m");  CHECK(textfgcolor == WHITE_INT);
+    feed("\x1b[0m\x1b[1;31m");  CHECK(textfgcolor == LIGHT_RED_INT);
+    feed("\x1b[0m");
+    CHECK(textfgcolor == WHITE_INT && textbgcolor == BLACK_INT);
+}
+
+// Every nibble of a glyph cell drawn after 97m/107m is a real color.
+static void t_sgr_bright_glyph(void) {
+    setTextSize(1);             // as the console firmware does
+    clear_vram();
+    feed("\x1b[0m\x1b[97;44mA\x1b[0m\x1b[31;107mB");
+    for (int py = 0; py < FONTHEIGHT; py++) {
+        for (int bx = 0; bx < 2 * FONTWIDTH / 2; bx++) {
+            unsigned char b = vga_data_array[0][py * SCREENWIDTH / 2 + bx];
+            int cell = bx / (FONTWIDTH / 2);
+            int ok0 = cell ? RED_INT : WHITE_INT, ok1 = cell ? WHITE_INT : BLUE_INT;
+            int lo = b & 0x0f, hi = b >> 4;
+            CHECK(lo == ok0 || lo == ok1);
+            CHECK(hi == ok0 || hi == ok1);
+        }
+    }
+}
+
+// 7m is a state, not a toggle; colors set while inverse land on the swapped side.
+static void t_sgr_inverse(void) {
+    feed("\x1b[0m\x1b[32;44m\x1b[7;7m");
+    CHECK(textfgcolor == BLUE_INT && textbgcolor == GREEN_INT);
+    feed("\x1b[7m");
+    CHECK(textfgcolor == BLUE_INT && textbgcolor == GREEN_INT);
+    feed("\x1b[31m");
+    CHECK(textfgcolor == BLUE_INT && textbgcolor == RED_INT);
+    feed("\x1b[0m");
+    CHECK(textfgcolor == WHITE_INT && textbgcolor == BLACK_INT);
+    feed("\x1b[7m");
+    CHECK(textfgcolor == BLACK_INT && textbgcolor == WHITE_INT);
+}
+
+// Unsupported 24-bit color: its operands must not be read as SGR codes.
+static void t_sgr_truecolor_skipped(void) {
+    feed("\x1b[0m\x1b[32;44m\x1b[38;2;0;1;2m");
+    CHECK(textfgcolor == GREEN_INT && textbgcolor == BLUE_INT);
+    feed("\x1b[48;2;0;1;2m");
+    CHECK(textfgcolor == GREEN_INT && textbgcolor == BLUE_INT);
+    feed("\x1b[33m");
+    CHECK(textfgcolor == YELLOW_INT);
+    feed("\x1b[38;5;9m");       CHECK(textfgcolor == LIGHT_RED_INT);
+    feed("\x1b[48;5;3m");       CHECK(textbgcolor == YELLOW_INT);
+    feed("X");                  CHECK(terminal[0] == 'X');
+}
+
+// handleByte() must not undo a cursor visibility change made by the sequence.
+static void t_cursor_visibility(void) {
+    enableCurs(false);
+    feed("\x1b[?25h");          CHECK(cursorEnabled);
+    feed("\x1b[?25l");          CHECK(!cursorEnabled);
+    feed("A");                  CHECK(!cursorEnabled);
+    feed("\x1b[?25h");          CHECK(cursorEnabled);
+    feed("B");                  CHECK(cursorEnabled);
+    CHECK(terminal[0] == 'A' && terminal[1] == 'B');
+}
+
+extern volatile struct scrpos tcurs;
+extern struct scrpos maxTcurs;
+extern int textrow_size;
+
+#define AT(x_, y_) (tcurs.x == (x_) && tcurs.y == (y_))
+static unsigned char cell(int col, int row) { return terminal[row * textrow_size + col]; }
+static void put(int col, int row, unsigned char c) { terminal[row * textrow_size + col] = c; }
+
+// tcurs is signed char: large counts must clamp, not wrap.
+static void t_move_oversized(void) {
+    int mx = maxTcurs.x, my = maxTcurs.y;
+    feed("\x1b[999;999H");      CHECK(AT(mx, my));
+    feed("\x1b[1;1H\x1b[999C"); CHECK(AT(mx, 0));
+    feed("\x1b[999D");          CHECK(AT(0, 0));
+    feed("\x1b[999B");          CHECK(AT(0, my));
+    feed("\x1b[999A");          CHECK(AT(0, 0));
+    feed("\x1b[999E");          CHECK(AT(0, my));
+    feed("\x1b[1;5H\x1b[999F"); CHECK(AT(0, 0));
+    feed("\x1b[99999999999;99999999999H"); CHECK(AT(mx, my));
+    feed("\x1b[1;1HQ");         CHECK(cell(0, 0) == 'Q');
+}
+
+static void t_hvp_cha_hpa_vpa(void) {
+    int mx = maxTcurs.x, my = maxTcurs.y;
+    feed("\x1b[5;10f");         CHECK(AT(9, 4));
+    feed("\x1b[f");             CHECK(AT(0, 0));
+    feed("\x1b[0;0f");          CHECK(AT(0, 0));
+    feed("\x1b[999;999f");      CHECK(AT(mx, my));
+    feed("\x1b[3;3H\x1b[20G");  CHECK(AT(19, 2));
+    feed("\x1b[G");             CHECK(AT(0, 2));
+    feed("\x1b[20G\x1b[0G");    CHECK(AT(0, 2));
+    feed("\x1b[999G");          CHECK(AT(mx, 2));
+    feed("\x1b[7`");            CHECK(AT(6, 2));
+    feed("\x1b[`");             CHECK(AT(0, 2));
+    feed("\x1b[999`");          CHECK(AT(mx, 2));
+    feed("\x1b[7`\x1b[12d");    CHECK(AT(6, 11));
+    feed("\x1b[d");             CHECK(AT(6, 0));
+    feed("\x1b[5d\x1b[0d");     CHECK(AT(6, 0));
+    feed("\x1b[999d");          CHECK(AT(6, my));
+    feed("\x1b[1;1HQ");         CHECK(cell(0, 0) == 'Q');
+}
+
+static void t_hpr_vpr(void) {
+    int mx = maxTcurs.x, my = maxTcurs.y;
+    feed("\x1b[1;1H\x1b[5a");   CHECK(AT(5, 0));
+    feed("\x1b[a");             CHECK(AT(6, 0));
+    feed("\x1b[0a");            CHECK(AT(7, 0));
+    feed("\x1b[999a");          CHECK(AT(mx, 0));
+    feed("\x1b[1;1H\x1b[e");    CHECK(AT(0, 1));
+    feed("\x1b[3e");            CHECK(AT(0, 4));
+    feed("\x1b[0e");            CHECK(AT(0, 5));
+    feed("\x1b[999e");          CHECK(AT(0, my));
+    feed("\x1b[1;1HQ");         CHECK(cell(0, 0) == 'Q');
+}
+
+// ECH blanks cells (text and pixels) from the cursor, clipped to the row.
+static void t_ech(void) {
+    setTextSize(1);
+    int mx = maxTcurs.x;
+    feed("\x1b[0m\x1b[1;1HABCDEFGH");
+    feed("\x1b[1;3H\x1b[3X");
+    CHECK(AT(2, 0));
+    CHECK(cell(1, 0) == 'B' && cell(2, 0) == ' ' && cell(3, 0) == ' ' &&
+          cell(4, 0) == ' ' && cell(5, 0) == 'F');
+    for (int py = 0; py < FONTHEIGHT; py++)
+        for (int bx = 2 * FONTWIDTH / 2; bx < 5 * FONTWIDTH / 2; bx++)
+            CHECK(vga_data_array[0][py * SCREENWIDTH / 2 + bx] == 0);
+    feed("\x1b[1;7H\x1b[X");    CHECK(cell(6, 0) == ' ' && cell(7, 0) == 'H');
+    feed("\x1b[1;8H\x1b[0X");   CHECK(cell(7, 0) == ' ');
+    put(mx - 2, 0, 'x'); put(0, 1, 'Z');
+    feed("\x1b[1;79H\x1b[99X");
+    CHECK(AT(mx - 1, 0));
+    CHECK(cell(mx - 2, 0) == 'x' && cell(mx - 1, 0) == ' ' && cell(mx, 0) == ' ');
+    CHECK(cell(0, 1) == 'Z');
+    feed("\x1b[1;1H\x1b[99999999999X");
+    CHECK(cell(0, 1) == 'Z');
+    feed("Q");                  CHECK(cell(0, 0) == 'Q');
+}
+
+static void t_cht(void) {
+    int mx = maxTcurs.x;
+    feed("\x1b[1;1H\x1b[I");    CHECK(AT(4, 0));
+    feed("\x1b[2I");            CHECK(AT(12, 0));
+    feed("\x1b[0I");            CHECK(AT(16, 0));
+    feed("\x1b[999I");          CHECK(AT(mx, 0));
+    feed("\x1b[1;1H\x1b[99999999999I"); CHECK(AT(mx, 0));
+    feed("\x1b[1;1HQ");         CHECK(cell(0, 0) == 'Q');
+}
+
+static void t_sgr_inverse_off(void) {
+    feed("\x1b[0m\x1b[32;44m\x1b[7m\x1b[27m");
+    CHECK(textfgcolor == GREEN_INT && textbgcolor == BLUE_INT);
+    feed("\x1b[27m");
+    CHECK(textfgcolor == GREEN_INT && textbgcolor == BLUE_INT);
+    feed("\x1b[7m\x1b[31m\x1b[27m");
+    CHECK(textfgcolor == RED_INT && textbgcolor == BLUE_INT);    feed("\x1b[7m\x1b[Z2;13Z\x1b[Z3;6Z\x1b[27m");
+    CHECK(textfgcolor == 13 && textbgcolor == 6);
+}
+
+// ?7l: printing in the last column stays there and overwrites the cell.
+static void t_decawm(void) {
+    int mx = maxTcurs.x, my = maxTcurs.y;
+    feed("\x1b[?7l\x1b[1;80HAB");
+    CHECK(AT(mx, 0));
+    CHECK(cell(mx, 0) == 'B' && cell(0, 1) == ' ');
+    put(0, my - 1, 'M');
+    feed("\x1b[30;80HXY");
+    CHECK(AT(mx, my));
+    CHECK(cell(mx, my) == 'Y' && cell(0, my - 1) == 'M');
+    feed("\x1b[?7h\x1b[1;80HC");
+    CHECK(AT(0, 1));
+    CHECK(cell(mx, 0) == 'C');
+    feed("Q");                  CHECK(cell(0, 1) == 'Q');
+}
+
+// IND keeps the column even with cr2crlf; NEL goes to column 1. Both scroll at the bottom.
+static void t_ind_nel(void) {
+    int my = maxTcurs.y;
+    setCr2Crlf(true);
+    feed("\x1b[1;5H\x1b" "D");  CHECK(AT(4, 1));
+    feed("Q");                  CHECK(cell(4, 1) == 'Q' && cell(4, 0) == ' ');
+    put(0, my, 'M');
+    feed("\x1b[30;5H\x1b" "D"); CHECK(AT(4, my));
+    CHECK(cell(0, my - 1) == 'M' && cell(0, my) == ' ');
+    feed("\x1b[3;5H\x1b" "E");  CHECK(AT(0, 3));
+    put(0, my, 'N');
+    feed("\x1b[30;5H\x1b" "E"); CHECK(AT(0, my));
+    CHECK(cell(0, my - 1) == 'N');
+    feed("Q");                  CHECK(cell(0, my) == 'Q');
+}
+
+// ESC 7/8 save position, colors, bold and inverse, independently of CSI s/u.
+static void t_decsc_decrc(void) {
+    feed("\x1b[0m\x1b[1;33;44m\x1b[5;6H\x1b" "7");
+    feed("\x1b[0m\x1b[1;1H\x1b" "8");
+    CHECK(AT(5, 4));
+    CHECK(textfgcolor == LIGHT_YELLOW_INT && textbgcolor == BLUE_INT);
+    feed("\x1b[31m");           CHECK(textfgcolor == LIGHT_RED_INT);
+
+    feed("\x1b[0m\x1b[32;44m\x1b[7m\x1b" "7\x1b[0m\x1b" "8");
+    CHECK(textfgcolor == BLUE_INT && textbgcolor == GREEN_INT);
+    feed("\x1b[27m");
+    CHECK(textfgcolor == GREEN_INT && textbgcolor == BLUE_INT);
+
+    feed("\x1b[2;2H\x1b[s\x1b[9;9H\x1b" "7\x1b[1;1H\x1b[u");
+    CHECK(AT(1, 1));
+    feed("\x1b" "8");           CHECK(AT(8, 8));
+    feed("\x1b[1;1HQ");         CHECK(cell(0, 0) == 'Q');
+}
+
+// RIS resets the text side only.
+static void t_ris(void) {
+    enableCurs(true);
+    feed("\x1b[1;31;44m\x1b[7m\x1b[?7l\x1b[?25l\x1b[5;5HTEXT");
+    feed("\x1b" "c");
+    CHECK(AT(0, 0));
+    CHECK(textfgcolor == WHITE_INT && textbgcolor == BLACK_INT);
+    CHECK(cursorEnabled);
+    CHECK(cell(4, 4) == ' ' && cell(0, 0) == ' ');
+    feed("\x1b[32m");           CHECK(textfgcolor == GREEN_INT);
+    feed("\x1b[7m");            CHECK(textfgcolor == BLACK_INT && textbgcolor == GREEN_INT);
+    feed("\x1b[0m\x1b[1;80HC"); CHECK(AT(0, 1));
+    feed("Q");                  CHECK(cell(0, 1) == 'Q');
+}
+
+// Other bytes after ESC are still printed.
+static void t_esc_other(void) {
+    feed("\x1b[1;1H\x1b" "1");  CHECK(cell(0, 0) == '1');
+}
+
 static const struct { const char *name; void (*fn)(void); } cases[] = {
+    { "move_oversized",           t_move_oversized },
+    { "hvp_cha_hpa_vpa",          t_hvp_cha_hpa_vpa },
+    { "hpr_vpr",                  t_hpr_vpr },
+    { "ech",                      t_ech },
+    { "cht",                      t_cht },
+    { "sgr_inverse_off",          t_sgr_inverse_off },
+    { "decawm",                   t_decawm },
+    { "ind_nel",                  t_ind_nel },
+    { "decsc_decrc",              t_decsc_decrc },
+    { "ris",                      t_ris },
+    { "esc_other",                t_esc_other },
+    { "sgr_palette",              t_sgr_palette },
+    { "sgr_bright_glyph",         t_sgr_bright_glyph },
+    { "sgr_inverse",              t_sgr_inverse },
+    { "sgr_truecolor_skipped",    t_sgr_truecolor_skipped },
+    { "cursor_visibility",        t_cursor_visibility },
     { "parameterless_terminator", t_parameterless_terminator },
     { "parameterised_forms",      t_parameterised_forms },
     { "param_saturation",         t_param_saturation },

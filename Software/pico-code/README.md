@@ -72,20 +72,35 @@ Included in the VGA subsystem is a set of text and graphics primitives. Note tha
 * `ESC[<n>D` Move text cursor left `<n>` cells (Arrow Left)
 * `ESC[H` Move text cursor to home `(1,1)`
 * `ESC[<row>;<col>H` Move text cursor to row `<row>`, column `<col>`
+* `ESC[<row>;<col>f` Same as `ESC[<row>;<col>H`
+* `ESC[<n>G` or ``ESC[<n>` `` Move text cursor to column `<n>`
+* `ESC[<n>d` Move text cursor to row `<n>`
+* `ESC[<n>a` Move text cursor right `<n>` cells (same as `ESC[<n>C`)
+* `ESC[<n>e` Move text cursor down `<n>` lines (same as `ESC[<n>B`)
+* `ESC[<n>I` Move text cursor right `<n>` tabs of 4 cells
+* `ESC[<n>X` Erase `<n>` cells from the text cursor, stopping at the end of the line. The cursor does not move
 * `ESC[2J` Clear entire screen
 * `ESC[<n>S` Scroll up `<n>` lines
 * `ESC[?4h` Enable smooth scrolling
 * `ESC[?25h` Enable/show cursor
 * `ESC[?4l` Disable smooth scrolling - use jump scrolling
 * `ESC[?25l` Disable/hide cursor
+* `ESC[?7h` Enable auto-wrap at the end of a line (the default)
+* `ESC[?7l` Disable auto-wrap: characters printed in the last column overwrite it
 * `ESC[0m` Reset to default foreground (FG) and background (BG) colors
-* `ESC[7m` Reverse colors (swap FG and BG)
-* `ESC[<30–37>m` Set FG color to `<30-37>`(ANSI color)
+* `ESC[7m` Reverse colors (swap FG and BG); repeating it has no further effect
+* `ESC[27m` Turn reverse colors off
+* `ESC[<30–37>m` Set FG color to `<30-37>`(ANSI color; 37 is light grey)
 * `ESC[38;5;<n>m` Set FG color to palette index `<n>` (0–15, see the color table below)
-* `ESC[<40–47>m` Set BG color to `<40-47>`(ANSI color)
+* `ESC[<40–47>m` Set BG color to `<40-47>`(ANSI color; 47 is light grey)
 * `ESC[48;5;<n>m` Set BG color to palette index `<n>` (0–15, see the color table below)
 * `ESC[s` Save text cursor position
 * `ESC[u` Move text cursor to saved position
+* `ESC D` Move text cursor down one line, scrolling at the bottom
+* `ESC E` Move text cursor to the start of the next line, scrolling at the bottom
+* `ESC 7` Save text cursor position, colors, bold and reverse (separate from `ESC[s`)
+* `ESC 8` Restore what `ESC 7` saved
+* `ESC c` Reset: default colors and attributes, auto-wrap on, clear the screen, home and show the cursor. Sprites, Tiles, double buffering and sound are left alone
 
 NOTE: Text cursor positions are 1-based: (1,1) to (80,30) in keeping with ANSI terminal standards.
 

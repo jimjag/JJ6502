@@ -90,7 +90,7 @@ enum colors {BLACK=0x00, RED=0xc0, GREEN=0x18, YELLOW=0xd8,
 
 // color available to ANSI commands
 static const char ansi_pallet[] = {
-        BLACK_INT, RED_INT, GREEN_INT, YELLOW_INT, BLUE_INT, MAGENTA_INT, CYAN_INT, WHITE_INT
+        BLACK_INT, RED_INT, GREEN_INT, YELLOW_INT, BLUE_INT, MAGENTA_INT, CYAN_INT, LIGHT_GREY_INT
 };
 
 // Bit masks for drawPixel routine - RGBIRGBI
